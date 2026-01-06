@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Realtime Jinja Formatter (Improved)</title>
+    <style>
+        body {
+            font-family: monospace;
+            background: #0f172a;
+            color: #e5e7eb;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 { margin-bottom: 10px; }
+        .container {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+        }
+        textarea {
+            width: 100%;
+            height: 75vh;
+            background: #020617;
+            color: #e5e7eb;
+            border: 1px solid #334155;
+            padding: 12px;
+            resize: none;
+            font-size: 14px;
+            line-height: 1.5;
+            white-space: pre;
+            box-sizing: border-box;
+        }
+        textarea:focus {
+            outline: none;
+            border-color: #38bdf8;
+        }
+        .label {
+            margin-bottom: 6px;
+            color: #94a3b8;
+        }
+        .toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        button {
+            background: #38bdf8;
+            border: none;
+            color: #020617;
+            padding: 6px 12px;
+            font-size: 13px;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+        button:hover {
+            background: #0ea5e9;
+        }
+        .copied {
+            color: #22c55e;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Realtime Jinja Formatter (Fixed Indentation)</h1>
+    <div class="container">
+        <div>
+            <div class="label">Input (Jinja / HTML)</div>
+            <textarea id="input" placeholder="Paste messy Jinja code here..."></textarea>
+        </div>
+        <div>
+            <div class="toolbar">
+                <div class="label">Formatted Output</div>
+                <div>
+                    <span id="status" class="copied"></span>
+                    <button onclick="copyOutput()">Copy</button>
+                </div>
+            </div>
+            <textarea id="output" readonly></textarea>
+        </div>
+    </div>
+
+    <script>
+        const input = document.getElementById("input");
+        const output = document.getElementById("output");
+        const status = document.getElementById("status");
+        const INDENT = 4;
+
+        // Normalize spacing inside Jinja tags
+        function normalizeJinja(line) {
+            return line
+                .replace(/{%\s*/g, "{% ")
+                .replace(/\s*%}/g, " %}")
+                .replace(/{{\s*/g, "{{ ")
+                .replace(/\s*}}/g, " }}")
+                .replace(/\s*\|\s*/g, " | ")
+                .trim(); // We'll add indentation later
+        }
+
+        // Collapse broken multi-line HTML tags into single lines
+        function collapseMultilineTags(lines) {
+            const result = [];
+            let buffer = "";
+            let inMultilineTag = false;
+
+            for (let line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) {
+                    if (!inMultilineTag) result.push(line);
+                    continue;
+                }
+
+                if (trimmed.startsWith("<") && !trimmed.endsWith(">")) {
+                    buffer = trimmed;
+                    inMultilineTag = true;
+                } else if (inMultilineTag) {
+                    buffer += " " + trimmed;
+                    if (trimmed.endsWith(">")) {
+                        result.push(buffer.replace(/\s+/g, " "));
+                        buffer = "";
+                        inMultilineTag = false;
+                    }
+                } else {
+                    result.push(line);
+                }
+            }
+            return result;
+        }
+
+        function formatJinja(code) {
+            let lines = code.split("\n");
+            lines = collapseMultilineTags(lines);
+
+            let indentLevel = 0;
+            const formatted = [];
+
+            // Regex patterns
+            const startBlock = /\s*{%\s*(if|for|block|macro|filter|with|raw|autoescape)\b/;
+            const midBlock = /\s*{%\s*(elif|else)\b/;
+            const endBlock = /\s*{%\s*end\w*\s*%}/;
+            const htmlOpenTag = /^<([a-zA-Z][^>\s\/]*)(?:\s[^>]*)?(?!\/)>.*<\/\1>/; // inline open+close like <span>text</span> - no indent change
+            const selfClosingTag = /<[^>]*\/>\s*$/;
+
+            for (let originalLine of lines) {
+                let line = originalLine.trim();
+                if (line === "") {
+                    formatted.push("");
+                    continue;
+                }
+
+                let normalized = normalizeJinja(line);
+
+                // Check for closing Jinja blocks or HTML closing tags -> decrease indent BEFORE printing
+                if (endBlock.test(normalized) || normalized.startsWith("</")) {
+                    indentLevel = Math.max(indentLevel - 1, 0);
+                }
+
+                // Check for elif/else -> decrease before, increase after
+                if (midBlock.test(normalized)) {
+                    indentLevel = Math.max(indentLevel - 1, 0);
+                }
+
+                // Add the line with current indentation
+                formatted.push(" ".repeat(indentLevel * INDENT) + normalized);
+
+                // Now decide whether to increase indent AFTER this line
+                let shouldIncrease = false;
+
+                // Jinja opening blocks
+                if (startBlock.test(normalized)) {
+                    shouldIncrease = true;
+                }
+
+                // HTML opening tags (not self-closing, not inline open+close)
+                else if (
+                    normalized.startsWith("<") &&
+                    !normalized.startsWith("</") &&
+                    !selfClosingTag.test(normalized) &&
+                    !htmlOpenTag.test(normalized.replace(/{{.*?}}/g, '').replace(/{%.*?%}/g, ''))
+                ) {
+                    shouldIncrease = true;
+                }
+
+                // After elif/else, we increase again
+                if (midBlock.test(normalized)) {
+                    shouldIncrease = true;
+                }
+
+                if (shouldIncrease) {
+                    indentLevel++;
+                }
+            }
+
+            return formatted.join("\n");
+        }
+
+        input.addEventListener("input", () => {
+            try {
+                output.value = formatJinja(input.value);
+                status.textContent = "";
+            } catch (e) {
+                output.value = "Error formatting: " + e.message;
+            }
+        });
+
+        function copyOutput() {
+            navigator.clipboard.writeText(output.value).then(() => {
+                status.textContent = "Copied!";
+                setTimeout(() => status.textContent = "", 1500);
+            });
+        }
+
+        // Initial format if there's placeholder or content
+        output.value = formatJinja(input.value);
+    </script>
+</body>
+</html>
